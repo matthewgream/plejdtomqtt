@@ -1,0 +1,16 @@
+[Unit]
+Description=plejdtomqtt - a Plejd site to MQTT and back, via its gateway
+After=network-online.target mosquitto.service
+Wants=network-online.target
+
+[Service]
+Type=simple
+WorkingDirectory=/opt/plejdtomqtt
+ExecStart=/usr/bin/node /opt/plejdtomqtt/plejdtomqtt.js --config /etc/default/plejdtomqtt
+Restart=always
+RestartSec=10
+StandardOutput=journal
+StandardError=journal
+
+[Install]
+WantedBy=multi-user.target

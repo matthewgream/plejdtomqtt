@@ -1,0 +1,3 @@
+node_modules/
+# a host config holds the Plejd account: never committed
+plejdtomqtt.*.cfg

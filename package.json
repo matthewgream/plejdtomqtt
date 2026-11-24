@@ -1,0 +1,11 @@
+{
+    "name": "plejdtomqtt",
+    "version": "1.0.0",
+    "description": "A Plejd site to MQTT and back, through its Plejd gateway and Plejd's cloud",
+    "main": "plejdtomqtt.js",
+    "private": true,
+    "license": "CC-BY-NC-SA-4.0",
+    "dependencies": {
+        "mqtt": "^5.16.1"
+    }
+}
