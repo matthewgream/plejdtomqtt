@@ -20,7 +20,9 @@ Plejd app by [8408323/ha-plejd](https://github.com/8408323/ha-plejd). This:
 3. follows every change: each device reports its state after a change (the truth: a slider drag sends dozens of commands, the
    device reports once, where it settled), and the commands themselves are relayed too (who asked for what);
 4. asks for the state again every `resync` seconds, to catch anything missed; reconnects (with a fresh login) when the connection
-   goes, and pings the gateway each minute to notice a dead one.
+   goes, and pings the gateway each minute to notice a dead one;
+5. every `refresh` seconds, on the clock (by default 00:00 and 12:00 UTC), publishes every output's state changed or not, and says
+   its status again (its beat): a light left alone says nothing for days, so an absence then means something.
 
 Needs a site with a gateway. Not affiliated with Plejd; their cloud may change.
 
@@ -31,7 +33,7 @@ Needs a site with a gateway. Not affiliated with Plejd; their cloud may change.
 | `plejd/devices/<address>` | yes | each output's state: `{"address":38,"name":"Belysning tak","room":"Kontor","type":"light","dimmable":true,"state":"on","level":100,"ts":…}` |
 | `plejd/events` | no | what was asked for — see below |
 | `plejd/site` | yes | the site: `{"name", "devices":[…], "rooms":[{"address","name"}], "scenes":[{"index","name"}], "ts"}` |
-| `plejd/status` | yes | `online` (connected to the gateway) or `offline` |
+| `plejd/status` | yes | `online` (connected to the gateway) or `offline`; again each `refresh` |
 | `plejd/request` | — | commands to it — see below |
 
 Devices are by mesh address because names repeat (a "Belysning tak" in every room). `level` is 0–100 and is kept while a device is
@@ -93,6 +95,7 @@ A `key=value` config file (`--config <file>`, default `plejdtomqtt.cfg`); each k
 | `plejd-username` | | the Plejd app's login |
 | `plejd-password` | | its password |
 | `resync` | `900` | seconds between state snapshots |
+| `refresh` | `43200` | seconds between snapshots published changed or not, and the status said again (on the clock; min 60) |
 | `debug` | `false` | log every message from the gateway, and every change |
 
 ## License

@@ -8,10 +8,13 @@
 // scenes, by name), connects to the gateway, asks it for the state of every output, then follows every change:
 //
 //   <topic>/devices/<address>  retained, each output: {"address","name","room","type","dimmable","state":"on|off","level":0-100,"ts"}
-//                              - every one at start and after a reconnect: a subscription gets the whole house, then its changes
+//                              - every one at start and after a reconnect: a subscription gets the whole house, then its changes;
+//                              and each refresh, asked of the gateway afresh and published changed or not (a light left alone says
+//                              nothing for days)
 //   <topic>/events             what was asked for: switch, level, scene and room commands (from the app, a schedule, or this bridge)
 //   <topic>/site               retained: the site - its devices, rooms and scenes, by name
-//   <topic>/status             retained: online (connected to the gateway), offline
+//   <topic>/status             retained: online (connected to the gateway), offline - and afresh each refresh, its beat: a status
+//                              said once, at the connection, is gone from a few days' archive
 //   <topic>/request            commands to it, devices/rooms/scenes by address/index or name ("room/name" where a name repeats):
 //                              {"device":38,"state":"on"} {"device":"Kontor/Lampa","level":30} {"room":"Kontor","state":"off"}
 //                              {"scene":"Kitchen on"}
@@ -23,6 +26,7 @@
 //   mqtt-server=mqtt://localhost mqtt-client=plejdtomqtt mqtt-topic=plejd
 //   plejd-site=<the site's name in the app> plejd-username=<the app's login> plejd-password=<its password>
 //   resync=900 (seconds between state snapshots, to catch anything missed) debug=false
+//   refresh=43200 (seconds: every output afresh and the status, on the clock - UTC 00:00 and 12:00 - changed or not)
 // -----------------------------------------------------------------------------------------------------------------------------------------
 
 const crypto = require('crypto');
@@ -86,6 +90,7 @@ const SITE_NAME = config['plejd-site'];
 const USERNAME = config['plejd-username'];
 const PASSWORD = config['plejd-password'];
 const RESYNC = Math.max(Number(config.resync) || 900, 60) * 1000;
+const REFRESH = Math.max(Number(config.refresh) || 43200, 60);
 const DEBUG = config.debug === 'true' || config.debug === '1';
 
 if (!SITE_NAME || !USERNAME || !PASSWORD) {
@@ -239,7 +244,8 @@ let reconnectTimer = null;
 let pingTimer = null;
 let resyncTimer = null;
 let pong = true;
-let snapshotForce = false; // the first snapshot after a (re)connect republishes every device
+let snapshotForce = false; // the first snapshot after a (re)connect, or a refresh, republishes every device
+let refreshTimer = null;
 const levelTimers = {}; // a slider's commands settling, by address
 
 const b64 = (object) => Buffer.from(JSON.stringify(object)).toString('base64');
@@ -317,6 +323,22 @@ async function connect() {
         console.error(`plejd: gateway connection closed (${e.code}${e.reason ? ' ' + e.reason : ''})`);
         reconnectLater();
     };
+}
+
+// on the clock: every output asked for afresh, and published changed or not; and the status said again, as it is (its beat)
+function refreshLater() {
+    const next = (Math.floor(now() / REFRESH) + 1) * REFRESH;
+    refreshTimer = setTimeout(
+        () => {
+            if (ws && ws.readyState === WebSocket.OPEN) {
+                snapshotForce = true;
+                control({ controlType: 'MeshStateRequest' });
+            }
+            statusSet(gatewayOnline);
+            refreshLater();
+        },
+        Math.max(1000, next * 1000 - Date.now())
+    );
 }
 
 function reconnectLater() {
@@ -444,13 +466,15 @@ for (const signal of ['SIGTERM', 'SIGINT'])
         stopping = true;
         console.log('stopping');
         clearTimeout(reconnectTimer);
+        clearTimeout(refreshTimer);
         if (ws) ws.close();
         client.publish(`${TOPIC}/status`, 'offline', { retain: true }, () => client.end(false, () => process.exit(0)));
         setTimeout(() => process.exit(0), 3000);
     });
 
-console.log(`plejdtomqtt: site '${SITE_NAME}' via its gateway, to ${MQTT_SERVER} ${TOPIC}/#`);
+console.log(`plejdtomqtt: site '${SITE_NAME}' via its gateway, to ${MQTT_SERVER} ${TOPIC}/#, refreshed every ${REFRESH}s`);
 connect();
+refreshLater();
 
 // -----------------------------------------------------------------------------------------------------------------------------------------
 // -----------------------------------------------------------------------------------------------------------------------------------------
