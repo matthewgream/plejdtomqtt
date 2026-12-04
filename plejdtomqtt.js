@@ -12,7 +12,8 @@
 //                              and each refresh, asked of the gateway afresh and published changed or not (a light left alone says
 //                              nothing for days)
 //   <topic>/events             what was asked for: switch, level, scene and room commands (from the app, a schedule, or this bridge)
-//   <topic>/site               retained: the site - its devices, rooms and scenes, by name
+//   <topic>/site               retained: the site - its devices, rooms and scenes, by name; each scene with the outputs it
+//                              sets (devices: [{address, state, level}])
 //   <topic>/status             retained: online (connected to the gateway), offline - and afresh each refresh, its beat: a status
 //                              said once, at the connection, is gone from a few days' archive
 //   <topic>/request            commands to it, devices/rooms/scenes by address/index or name ("room/name" where a name repeats):
@@ -147,10 +148,21 @@ function siteModel(site) {
     }
     const rooms = {};
     for (const r of Object.values(roomsById)) if (r.address !== undefined) rooms[r.address] = { address: Number(r.address), name: r.name };
+    // each scene's steps: the outputs it sets, by mesh address (the device, and its output on it), and to what
+    const outputOf = (deviceId, output) => ((site.outputAddress || {})[deviceId] || {})[output ?? 0];
+    const steps = {};
+    for (const step of site.sceneSteps || []) {
+        const address = outputOf(step.deviceId, step.output);
+        if (address === undefined || !devices[address]) continue;
+        const on = typeof step.state === 'string' ? step.state.toLowerCase() === 'on' : Boolean(step.state);
+        const level = typeof step.value === 'number' ? percent(step.value) : undefined;
+        (steps[step.sceneId] = steps[step.sceneId] || []).push({ address: Number(address), state: on ? 'on' : 'off', ...(on && level !== undefined && devices[address].dimmable ? { level } : {}) });
+    }
+    if ((site.sceneSteps || []).length && !Object.keys(steps).length) console.warn(`plejd: scene steps not understood (a step: ${Object.keys(site.sceneSteps[0]).join(', ')})`);
     const scenes = {};
     for (const s of site.scenes || []) {
         const index = (site.sceneIndex || {})[s.sceneId];
-        if (index !== undefined) scenes[index] = { index: Number(index), name: s.title };
+        if (index !== undefined) scenes[index] = { index: Number(index), name: s.title, devices: steps[s.sceneId] || [] };
     }
     return { name: site.site.title, id: site.site.siteId, gateway: (site.gateways || [])[0], devices, rooms, scenes };
 }
