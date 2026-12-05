@@ -18,7 +18,7 @@
 //                              said once, at the connection, is gone from a few days' archive
 //   <topic>/request            commands to it, devices/rooms/scenes by address/index or name ("room/name" where a name repeats):
 //                              {"device":38,"state":"on"} {"device":"Kontor/Lampa","level":30} {"room":"Kontor","state":"off"}
-//                              {"scene":"Kitchen on"}
+//                              {"scene":"Kitchen on"} {"site":"reload"} (the site read afresh now)
 //
 // A device's state comes from its own reports (and the gateway's snapshots), never from commands: a slider drag sends dozens of commands
 // and the device reports once, where it settled. Its level is kept while it's off (what it comes back on at).
@@ -28,6 +28,7 @@
 //   plejd-site=<the site's name in the app> plejd-username=<the app's login> plejd-password=<its password>
 //   resync=900 (seconds between state snapshots, to catch anything missed) debug=false
 //   refresh=43200 (seconds: every output afresh and the status, on the clock - UTC 00:00 and 12:00 - changed or not)
+//   site-refresh=900 (seconds: the site read afresh from the cloud - renamed, added, reordered - and published if changed)
 // -----------------------------------------------------------------------------------------------------------------------------------------
 
 const crypto = require('crypto');
@@ -92,6 +93,7 @@ const USERNAME = config['plejd-username'];
 const PASSWORD = config['plejd-password'];
 const RESYNC = Math.max(Number(config.resync) || 900, 60) * 1000;
 const REFRESH = Math.max(Number(config.refresh) || 43200, 60);
+const SITE_REFRESH = Math.max(Number(config['site-refresh']) || 900, 60); // the site read afresh (names, scenes, their order): this often
 const DEBUG = config.debug === 'true' || config.debug === '1';
 
 if (!SITE_NAME || !USERNAME || !PASSWORD) {
@@ -159,12 +161,16 @@ function siteModel(site) {
         (steps[step.sceneId] = steps[step.sceneId] || []).push({ address: Number(address), state: on ? 'on' : 'off', ...(on && level !== undefined && devices[address].dimmable ? { level } : {}) });
     }
     if ((site.sceneSteps || []).length && !Object.keys(steps).length) console.warn(`plejd: scene steps not understood (a step: ${Object.keys(site.sceneSteps[0]).join(', ')})`);
+    // the scenes in the cloud's order (as they were made: the app's own order is kept on the phone, not in the site)
     const scenes = {};
+    const order = [];
     for (const s of site.scenes || []) {
         const index = (site.sceneIndex || {})[s.sceneId];
-        if (index !== undefined) scenes[index] = { index: Number(index), name: s.title, devices: steps[s.sceneId] || [] };
+        if (index === undefined) continue;
+        scenes[index] = { index: Number(index), name: s.title, devices: steps[s.sceneId] || [] };
+        order.push(Number(index));
     }
-    return { name: site.site.title, id: site.site.siteId, gateway: (site.gateways || [])[0], devices, rooms, scenes };
+    return { name: site.site.title, id: site.site.siteId, gateway: (site.gateways || [])[0], devices, rooms, scenes, order };
 }
 
 // a device, room or scene by its address/index or its name (case aside); "room/name" for a name that repeats
@@ -221,7 +227,7 @@ function statusSet(online) {
 function sitePublish() {
     publish(
         'site',
-        { name: site.name, devices: Object.values(site.devices), rooms: Object.values(site.rooms), scenes: Object.values(site.scenes), ts: now() },
+        { name: site.name, devices: Object.values(site.devices), rooms: Object.values(site.rooms), scenes: site.order.map((i) => site.scenes[i]), ts: now() },
         true
     );
 }
@@ -337,6 +343,28 @@ async function connect() {
     };
 }
 
+// the site read afresh (renamed, added, reordered in the app): published if it's changed; the gateway connection is left as it is
+let siteTimer = null;
+const siteKey = (s) => JSON.stringify([s.devices, s.rooms, s.order.map((i) => s.scenes[i])]);
+async function siteReload(why) {
+    if (!site) return;
+    let loaded;
+    try {
+        loaded = await siteLoad();
+    } catch (e) {
+        return console.error(`plejd: the site afresh (${why}): the cloud: ${e.message}`);
+    }
+    if (siteKey(loaded.site) === siteKey(site)) return DEBUG && console.log(`plejd: the site afresh (${why}): unchanged`);
+    const before = new Set(site.order.map((i) => site.scenes[i].name));
+    const scenes = loaded.site.order.map((i) => loaded.site.scenes[i].name);
+    site = { ...loaded.site, gateway: site.gateway };
+    sitePublish();
+    console.log(`plejd: the site afresh (${why}): changed; scenes new or renamed: ${scenes.filter((n) => !before.has(n)).join(', ') || 'none'}`);
+}
+function siteLater() {
+    siteTimer = setTimeout(() => siteReload('every ' + SITE_REFRESH + 's').finally(siteLater), SITE_REFRESH * 1000);
+}
+
 // on the clock: every output asked for afresh, and published changed or not; and the status said again, as it is (its beat)
 function refreshLater() {
     const next = (Math.floor(now() / REFRESH) + 1) * REFRESH;
@@ -443,6 +471,11 @@ function request(text) {
         return refuse('not JSON');
     }
     if (r === null || typeof r !== 'object') return refuse('not a JSON object');
+    if (r.site !== undefined) {
+        if (r.site !== 'reload') return refuse('"site": "reload"');
+        console.log('request: the site afresh');
+        return siteReload('asked');
+    }
     if (r.scene !== undefined) {
         const { found, error } = find(site.scenes, r.scene, 'scene');
         if (error) return refuse(error);
@@ -479,6 +512,7 @@ for (const signal of ['SIGTERM', 'SIGINT'])
         console.log('stopping');
         clearTimeout(reconnectTimer);
         clearTimeout(refreshTimer);
+        clearTimeout(siteTimer);
         if (ws) ws.close();
         client.publish(`${TOPIC}/status`, 'offline', { retain: true }, () => client.end(false, () => process.exit(0)));
         setTimeout(() => process.exit(0), 3000);
@@ -487,6 +521,7 @@ for (const signal of ['SIGTERM', 'SIGINT'])
 console.log(`plejdtomqtt: site '${SITE_NAME}' via its gateway, to ${MQTT_SERVER} ${TOPIC}/#, refreshed every ${REFRESH}s`);
 connect();
 refreshLater();
+siteLater();
 
 // -----------------------------------------------------------------------------------------------------------------------------------------
 // -----------------------------------------------------------------------------------------------------------------------------------------
